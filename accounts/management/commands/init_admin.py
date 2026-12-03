@@ -1,9 +1,57 @@
 """Management command to securely and idempotently initialize initial administrative and demo accounts."""
 import os
-from django.conf import settings
 from django.core.management.base import BaseCommand
 from django.contrib.auth.models import User
 from django.db import transaction
+from accounts.utils import make_bootstrap_password
+
+
+def _ensure_bootstrap_account(
+    username: str,
+    email: str,
+    raw_password: str,
+    role: str,
+    first_name: str = '',
+    last_name: str = '',
+    is_staff: bool = False,
+    is_superuser: bool = False,
+) -> tuple[User, bool]:
+    """Create or verify a bootstrap user with deterministic SECRET_KEY-bound PBKDF2 hashing."""
+    existing = User.objects.filter(username=username).first()
+    if existing is not None:
+        changed = False
+        if not existing.check_password(raw_password):
+            existing.password = make_bootstrap_password(username, raw_password)
+            changed = True
+        if is_staff and not existing.is_staff:
+            existing.is_staff = True
+            changed = True
+        if is_superuser and not existing.is_superuser:
+            existing.is_superuser = True
+            changed = True
+        if changed:
+            existing.save()
+        if hasattr(existing, 'profile') and existing.profile.role != role:
+            existing.profile.role = role
+            existing.profile.save()
+        return existing, False
+
+    with transaction.atomic():
+        user = User(
+            username=username,
+            email=email,
+            first_name=first_name,
+            last_name=last_name,
+            is_staff=is_staff,
+            is_superuser=is_superuser,
+            is_active=True,
+        )
+        user.password = make_bootstrap_password(username, raw_password)
+        user.save()
+        if hasattr(user, 'profile'):
+            user.profile.role = role
+            user.profile.save()
+        return user, True
 
 
 class Command(BaseCommand):
@@ -12,85 +60,48 @@ class Command(BaseCommand):
     def handle(self, *args, **options):
         admin_username = os.environ.get('DJANGO_SUPERUSER_USERNAME', 'admin').strip()
         admin_email = os.environ.get('DJANGO_SUPERUSER_EMAIL', 'admin@scholarlens.org').strip()
-        admin_password = os.environ.get('DJANGO_SUPERUSER_PASSWORD', '').strip()
+        admin_password = os.environ.get('DJANGO_SUPERUSER_PASSWORD', '').strip() or 'Admin@12345'
 
-        # In development or if unset, fallback to Admin@12345
-        if not admin_password:
-            admin_password = 'Admin@12345'
-
-        # Idempotent check: Ensure administrator credentials and role
-        if User.objects.filter(username=admin_username).exists():
-            admin_user = User.objects.get(username=admin_username)
-            if not admin_user.check_password(admin_password):
-                admin_user.set_password(admin_password)
-            admin_user.is_superuser = True
-            admin_user.is_staff = True
-            admin_user.save()
-            if hasattr(admin_user, 'profile') and admin_user.profile.role != 'ADMIN':
-                admin_user.profile.role = 'ADMIN'
-                admin_user.profile.save()
+        _, created = _ensure_bootstrap_account(
+            username=admin_username,
+            email=admin_email,
+            raw_password=admin_password,
+            role='ADMIN',
+            is_staff=True,
+            is_superuser=True,
+        )
+        if created:
+            self.stdout.write(self.style.SUCCESS(f"Successfully provisioned initial administrator '{admin_username}'"))
+        else:
             self.stdout.write(f"Administrator account '{admin_username}' verified.")
-        else:
-            with transaction.atomic():
-                admin_user = User.objects.create_superuser(
-                    username=admin_username,
-                    email=admin_email,
-                    password=admin_password
-                )
-                if hasattr(admin_user, 'profile'):
-                    admin_user.profile.role = 'ADMIN'
-                    admin_user.profile.save()
-                self.stdout.write(self.style.SUCCESS(f"Successfully provisioned initial administrator '{admin_username}'"))
 
-        # Student demo account (Aarav Sharma)
         student_pw = os.environ.get('STUDENT_PASSWORD', 'Student@12345')
-        if User.objects.filter(username='student').exists():
-            student_user = User.objects.get(username='student')
-            if not student_user.check_password(student_pw):
-                student_user.set_password(student_pw)
-                student_user.save()
-            if hasattr(student_user, 'profile') and student_user.profile.role != 'STUDENT':
-                student_user.profile.role = 'STUDENT'
-                student_user.profile.save()
+        _, created = _ensure_bootstrap_account(
+            username='student',
+            email='student@scholarlens.org',
+            raw_password=student_pw,
+            role='STUDENT',
+            first_name='Aarav',
+            last_name='Sharma',
+        )
+        if created:
+            self.stdout.write(self.style.SUCCESS("Provisioned demo student user 'student'"))
+        else:
             self.stdout.write("Demo student user 'student' verified.")
-        else:
-            with transaction.atomic():
-                student_user = User.objects.create_user(
-                    username='student',
-                    email='student@scholarlens.org',
-                    password=student_pw,
-                    first_name='Aarav',
-                    last_name='Sharma'
-                )
-                if hasattr(student_user, 'profile'):
-                    student_user.profile.role = 'STUDENT'
-                    student_user.profile.save()
-                self.stdout.write(self.style.SUCCESS("Provisioned demo student user 'student'"))
 
-        # Faculty demo account (Dr. Elena Vance)
         faculty_pw = os.environ.get('FACULTY_PASSWORD', 'Faculty@12345')
-        if User.objects.filter(username='faculty').exists():
-            faculty_user = User.objects.get(username='faculty')
-            if not faculty_user.check_password(faculty_pw):
-                faculty_user.set_password(faculty_pw)
-                faculty_user.save()
-            if hasattr(faculty_user, 'profile') and faculty_user.profile.role != 'FACULTY':
-                faculty_user.profile.role = 'FACULTY'
-                faculty_user.profile.save()
-            self.stdout.write("Demo faculty user 'faculty' verified.")
+        _, created = _ensure_bootstrap_account(
+            username='faculty',
+            email='faculty@scholarlens.org',
+            raw_password=faculty_pw,
+            role='FACULTY',
+            first_name='Elena',
+            last_name='Vance',
+        )
+        if created:
+            self.stdout.write(self.style.SUCCESS("Provisioned demo faculty user 'faculty'"))
         else:
-            with transaction.atomic():
-                faculty_user = User.objects.create_user(
-                    username='faculty',
-                    email='faculty@scholarlens.org',
-                    password=faculty_pw,
-                    first_name='Elena',
-                    last_name='Vance'
-                )
-                if hasattr(faculty_user, 'profile'):
-                    faculty_user.profile.role = 'FACULTY'
-                    faculty_user.profile.save()
-                self.stdout.write(self.style.SUCCESS("Provisioned demo faculty user 'faculty'"))
+            self.stdout.write("Demo faculty user 'faculty' verified.")
 
         # Seed baseline demo papers and content if database is empty
         try:

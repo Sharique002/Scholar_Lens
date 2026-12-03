@@ -105,6 +105,8 @@ def edit_profile_view(request):
         if u_form.is_valid() and p_form.is_valid():
             u_form.save()
             p_form.save()
+            from .utils import sync_session_user_snapshot
+            sync_session_user_snapshot(request, request.user)
             messages.success(request, "Your profile has been updated successfully!")
             return redirect('accounts:profile')
         else:
@@ -128,6 +130,8 @@ def change_password_view(request):
             # Updating the password logs out all other sessions for the user
             # except the current one.
             update_session_auth_hash(request, user)
+            from .utils import sync_session_user_snapshot
+            sync_session_user_snapshot(request, user)
             messages.success(request, "Your password was successfully updated!")
             return redirect('accounts:profile')
         else:

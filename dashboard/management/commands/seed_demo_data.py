@@ -6,6 +6,7 @@ from django.contrib.auth.models import User, Group
 from django.utils import timezone
 
 from accounts.models import UserProfile
+from accounts.utils import make_bootstrap_password
 from researchers.models import ResearcherProfile, ResearchInterest, Skill, Department
 from papers.models import ResearchPaper, PaperAuthor, DuplicateCandidate
 from projects.models import ResearchProject, ProjectMember, Milestone
@@ -188,7 +189,7 @@ class Command(BaseCommand):
                 }
             )
             if created or not user.has_usable_password():
-                user.set_password('demo_password_123')
+                user.password = make_bootstrap_password(user.username, 'demo_password_123')
                 user.save()
 
             if user_data.get('is_dean'):

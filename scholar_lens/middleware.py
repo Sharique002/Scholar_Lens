@@ -5,6 +5,37 @@ import traceback
 from django.shortcuts import render
 from django.http import Http404
 from django.core.exceptions import PermissionDenied, SuspiciousOperation
+from django.utils.cache import patch_vary_headers
+
+
+class ServerlessSessionHydrationMiddleware:
+    """
+    Rehydrates user records from signed session snapshots on ephemeral serverless
+    runtimes (when no external DATABASE_URL is configured) before AuthenticationMiddleware,
+    and prevents CDN/proxy caching of authenticated or auth-flow HTML/redirects.
+    """
+    def __init__(self, get_response):
+        self.get_response = get_response
+
+    def __call__(self, request):
+        from accounts.utils import ensure_user_from_snapshot
+        ensure_user_from_snapshot(request)
+
+        response = self.get_response(request)
+
+        path = getattr(request, 'path', '') or ''
+        is_asset = path.startswith('/static/') or path.startswith('/media/')
+        if not is_asset:
+            user = getattr(request, 'user', None)
+            is_auth_flow = path.startswith('/accounts/')
+            if (user is not None and user.is_authenticated) or is_auth_flow:
+                existing_cc = (response.get('Cache-Control') or '').lower()
+                if not existing_cc or 'public' in existing_cc:
+                    response['Cache-Control'] = 'private, no-cache, no-store, must-revalidate'
+                    response['Pragma'] = 'no-cache'
+                patch_vary_headers(response, ('Cookie',))
+
+        return response
 
 
 class ExceptionCaptureMiddleware:

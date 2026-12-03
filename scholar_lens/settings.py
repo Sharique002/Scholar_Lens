@@ -59,22 +59,103 @@ else:
     DEBUG = True
 
 # Security: SECRET_KEY
+import base64
+import hashlib
+import hmac
 import secrets
 
-SECRET_KEY = get_str_env('SECRET_KEY', None)
-if not SECRET_KEY:
-    secret_file = BASE_DIR / '.secret_key'
-    if secret_file.exists():
+
+def _derive_cloud_secret_key(base_dir: Path) -> str:
+    """
+    Derive a deterministic, deployment-consistent SECRET_KEY across ephemeral cloud
+    instances (e.g., Vercel serverless containers or multi-worker cloud restarts)
+    whenever an explicit SECRET_KEY env var is not configured.
+    """
+    project_seeds = []
+    for key in (
+        'DATABASE_URL',
+        'DB_PASSWORD',
+        'GOOGLE_CLIENT_SECRET',
+        'OPENAI_API_KEY',
+        'SERPAPI_API_KEY',
+        'SCOPUS_API_KEY',
+        'VERCEL_PROJECT_ID',
+        'VERCEL_ORG_ID',
+        'VERCEL_GIT_REPO_ID',
+        'VERCEL_PROJECT_PRODUCTION_URL',
+        'RENDER_SERVICE_ID',
+        'RENDER_EXTERNAL_HOSTNAME',
+    ):
+        val = os.environ.get(key, '').strip()
+        if val:
+            project_seeds.append(f"{key}={val}")
+
+    if not project_seeds:
+        for key in (
+            'VERCEL_DEPLOYMENT_ID',
+            'VERCEL_URL',
+            'VERCEL_GIT_COMMIT_SHA',
+            'AWS_LAMBDA_FUNCTION_NAME',
+            'SITE_URL',
+            'VERCEL_ENV',
+        ):
+            val = os.environ.get(key, '').strip()
+            if val:
+                project_seeds.append(f"{key}={val}")
+
+    project_seeds.append(f"base_dir={base_dir}")
+    digest = hmac.new(
+        b'scholar-lens-deployment-secret-key-v1',
+        '|'.join(project_seeds).encode('utf-8'),
+        hashlib.sha512,
+    ).digest()
+    return base64.urlsafe_b64encode(digest).decode('ascii').rstrip('=')
+
+
+def _resolve_secret_key(base_dir: Path, is_serverless: bool) -> str:
+    explicit = get_str_env('SECRET_KEY', None)
+    if explicit:
+        return explicit
+
+    is_cloud_ephemeral = (
+        is_serverless
+        or bool(os.environ.get('RENDER') or os.environ.get('RENDER_EXTERNAL_HOSTNAME'))
+        or not os.access(str(base_dir), os.W_OK)
+    )
+
+    if not is_cloud_ephemeral:
+        secret_file = base_dir / '.secret_key'
+        if secret_file.exists():
+            try:
+                stored = secret_file.read_text().strip()
+                if len(stored) >= 32:
+                    return stored
+            except Exception:
+                pass
+        generated = secrets.token_urlsafe(50)
         try:
-            SECRET_KEY = secret_file.read_text().strip()
+            # Atomic exclusive write prevents multi-worker races on first local boot
+            fd = os.open(str(secret_file), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+            try:
+                os.write(fd, generated.encode('utf-8'))
+            finally:
+                os.close(fd)
+            return generated
+        except FileExistsError:
+            try:
+                stored = secret_file.read_text().strip()
+                if len(stored) >= 32:
+                    return stored
+            except Exception:
+                pass
         except Exception:
             pass
-    if not SECRET_KEY or len(SECRET_KEY) < 32:
-        SECRET_KEY = secrets.token_urlsafe(50)
-        try:
-            secret_file.write_text(SECRET_KEY)
-        except Exception:
-            pass
+        return generated
+
+    return _derive_cloud_secret_key(base_dir)
+
+
+SECRET_KEY = _resolve_secret_key(BASE_DIR, IS_SERVERLESS)
 
 # Allowed Hosts Configuration
 raw_hosts = os.environ.get('ALLOWED_HOSTS', '')
@@ -169,6 +250,7 @@ MIDDLEWARE = [
     'django.middleware.security.SecurityMiddleware',
     'whitenoise.middleware.WhiteNoiseMiddleware',
     'django.contrib.sessions.middleware.SessionMiddleware',
+    'scholar_lens.middleware.ServerlessSessionHydrationMiddleware',
     'django.middleware.common.CommonMiddleware',
     'django.middleware.csrf.CsrfViewMiddleware',
     'django.contrib.auth.middleware.AuthenticationMiddleware',
@@ -312,20 +394,24 @@ LOGIN_URL = '/accounts/login/'
 LOGIN_REDIRECT_URL = '/dashboard/'
 LOGOUT_REDIRECT_URL = '/'
 
-# Session settings
+# Serverless ephemeral filesystem check (no shared external database configured)
+SERVERLESS_EPHEMERAL_DB = bool(IS_SERVERLESS and not DATABASE_URL and not USE_POSTGRES)
+
+# Session settings — sliding persistent login across all modules until manual logout
 SESSION_ENGINE = os.environ.get(
     'SESSION_ENGINE',
-    'django.contrib.sessions.backends.signed_cookies' if (IS_SERVERLESS and not DATABASE_URL) else 'django.contrib.sessions.backends.db'
+    'django.contrib.sessions.backends.signed_cookies' if SERVERLESS_EPHEMERAL_DB else 'django.contrib.sessions.backends.db'
 )
-SESSION_COOKIE_AGE = 86400  # 24 hours
+SESSION_COOKIE_AGE = get_int_env('SESSION_COOKIE_AGE', 60 * 60 * 24 * 30)  # 30 days sliding window
+SESSION_SAVE_EVERY_REQUEST = True
 SESSION_COOKIE_HTTPONLY = True
-SESSION_COOKIE_SECURE = not DEBUG
+SESSION_COOKIE_SECURE = get_bool_env('SESSION_COOKIE_SECURE', not DEBUG)
 SESSION_COOKIE_SAMESITE = 'Lax'
 SESSION_EXPIRE_AT_BROWSER_CLOSE = False
 
 # CSRF
 CSRF_COOKIE_HTTPONLY = False  # Allow JS access if needed
-CSRF_COOKIE_SECURE = not DEBUG
+CSRF_COOKIE_SECURE = get_bool_env('CSRF_COOKIE_SECURE', not DEBUG)
 CSRF_COOKIE_SAMESITE = 'Lax'
 
 # Production SSL & Security Headers

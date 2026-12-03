@@ -14,6 +14,7 @@ import django
 django.setup()
 
 import shutil
+import threading
 from django.core.wsgi import get_wsgi_application
 
 django_app = get_wsgi_application()
@@ -28,13 +29,22 @@ is_serverless = bool(
 )
 
 _db_ready = False
+_db_lock = threading.Lock()
+
 
 def ensure_database_ready():
     """Verify that required database tables exist; migrate and initialize admin if not."""
     global _db_ready
     if _db_ready:
         return
-    _db_ready = True
+    with _db_lock:
+        if _db_ready:
+            return
+        _do_ensure_database_ready()
+        _db_ready = True
+
+
+def _do_ensure_database_ready():
 
     try:
         from django.conf import settings
