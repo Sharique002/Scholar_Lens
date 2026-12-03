@@ -325,7 +325,7 @@ python manage.py collectstatic
 
 ## License
 
-This project is developed for academic purposes as part of the INT253 course.
+ALl RIGHT :- SHARIQUE
 
 ---
 
