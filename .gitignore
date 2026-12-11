@@ -13,10 +13,20 @@ venv/
 env/
 .venv/
 
-# Environment
+# Environment & Secrets
 .env
-.env.local
+.env.*
+!.env.example
 .secret_key
+*.pem
+*.key
+*.p12
+*.pfx
+credentials.json
+*credentials*.json
+service-account*.json
+*service_account*.json
+!tests/fixtures/*.json
 
 # Django
 *.log
